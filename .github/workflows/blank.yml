@@ -1,0 +1,13 @@
+name: High-Performance Build
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Machine Specs
+        run: |
+          echo "CPU Cores:" && nproc
+          echo "Memory:" && free -h
+          echo "Disk Space:" && df -h /
