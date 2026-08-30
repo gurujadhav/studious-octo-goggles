@@ -1,13 +1,87 @@
-name: High-Performance Build
-on: workflow_dispatch
+name: 100-Runner Hardware Probe
+
+on:
+  workflow_dispatch:
 
 jobs:
-  build:
+  # Step 1: Fan out into 100 separate matrix jobs across random machines
+  probe-runners:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        job-id: [
+           1,  2,  3,  4,  5,  6,  7,  8,  9, 10,
+          11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+          21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+          31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+          41, 42, 43, 44, 45, 46, 47, 48, 49, 50,
+          51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
+          61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
+          71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+          81, 82, 83, 84, 85, 86, 87, 88, 89, 90,
+          91, 92, 93, 94, 95, 96, 97, 98, 99, 100
+        ]
     steps:
-      - uses: actions/checkout@v4
-      - name: Verify Machine Specs
+      - name: Collect Specs
         run: |
-          echo "CPU Cores:" && nproc
-          echo "Memory:" && free -h
-          echo "Disk Space:" && df -h /
+          mkdir -p probe_data
+          
+          JOB_ID="${{ matrix.job-id }}"
+          CPU_MODEL=$(lscpu | grep "Model name:" | sed -e 's/Model name:[ \t]*//' | tr -s ' ')
+          CPU_CORES=$(nproc)
+          TOTAL_RAM=$(free -h | awk '/^Mem:/ {print $2}')
+          DISK_SIZE=$(df -h / | awk 'NR==2 {print $2}')
+          DISK_AVAIL=$(df -h / | awk 'NR==2 {print $4}')
+          
+          # Detect vendor type
+          if lscpu | grep -iq "AMD"; then
+            CPU_TYPE="AMD EPYC"
+          elif lscpu | grep -iq "Intel"; then
+            CPU_TYPE="Intel Xeon"
+          else
+            CPU_TYPE="ARM / Other"
+          fi
+          
+          # Save as a single line: Job | CPU Type | Specific Model | Cores | RAM | Storage
+          echo "| ${JOB_ID} | ${CPU_TYPE} | ${CPU_MODEL} | ${CPU_CORES} | ${TOTAL_RAM} | ${DISK_SIZE} (${DISK_AVAIL} avail) |" > "probe_data/runner_${JOB_ID}.txt"
+
+      - name: Upload Runner Spec Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: runner-spec-${{ matrix.job-id }}
+          path: probe_data/runner_${{ matrix.job-id }}.txt
+          retention-days: 1
+
+  # Step 2: Final aggregator job to collect and render the full Markdown table
+  aggregate-summary:
+    needs: probe-runners
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Download all job artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all_runner_specs
+          merge-multiple: true
+
+      - name: Generate Dashboard Summary Table
+        run: |
+          echo "## 📊 100-Runner Hardware Probe Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          # Count machine distributions
+          INTEL_COUNT=$(grep -i "Intel" all_runner_specs/*.txt | wc -l || echo 0)
+          AMD_COUNT=$(grep -i "AMD" all_runner_specs/*.txt | wc -l || echo 0)
+          
+          echo "### 📈 Architecture Breakdown" >> $GITHUB_STEP_SUMMARY
+          echo "- **AMD EPYC Nodes:** ${AMD_COUNT}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Intel Xeon Nodes:** ${INTEL_COUNT}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          echo "### 🖥️ Detailed Node Matrix" >> $GITHUB_STEP_SUMMARY
+          echo "| Job # | Type | CPU Model | Cores | Total RAM | Storage |" >> $GITHUB_STEP_SUMMARY
+          echo "| :---: | :--- | :--- | :---: | :---: | :---: |" >> $GITHUB_STEP_SUMMARY
+          
+          # Sort numerically by job ID and append rows
+          cat all_runner_specs/*.txt | sort -V >> $GITHUB_STEP_SUMMARY
